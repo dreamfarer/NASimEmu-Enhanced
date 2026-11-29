@@ -4,7 +4,7 @@ from typing import Any
 from nasimemu_enhanced.simulation.host_vector import HostVector
 from nasimemu_enhanced.scenarios.host import Host
 
-import logging, random
+import logging, random, time
 import numpy as np, ipaddress
 from numpy.typing import NDArray
 
@@ -278,6 +278,11 @@ class EmulationNetwork():
 
         session_id_user = int(random.choice(list(sessions)))
 
+        # snapshot sessions first: a reverse-payload privesc can open its root session a
+        # few seconds after the module's console read returns, so the wrapper may hand
+        # back None even though the escalation succeeded. We then recover it by diff.
+        sessions_before = set(self.msfclient.get_sessions().keys())
+
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
         elif a.name == 'pe_docker':
@@ -286,6 +291,9 @@ class EmulationNetwork():
             session_id = self.msfclient.privesc_service_permissions(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
+
+        if session_id is None:
+            session_id = self._await_new_session(rhost, sessions_before)
 
         if session_id is None:
             self.logger.warning(f'Privesc {a} failed')
@@ -299,6 +307,22 @@ class EmulationNetwork():
             info['success'] = True
 
             return host_vecs, info
+
+    def _await_new_session(self, rhost: str, sessions_before: set[str], retries: int = 6, delay: int = 5) -> str | None:
+        """Recover a privesc session the module opened just after its console read returned.
+
+        Returns the newest session on ``rhost`` that was not present in
+        ``sessions_before``, or ``None`` if none appears within ``retries`` polls.
+        """
+        for _ in range(retries):
+            new_sessions = set(self.msfclient.get_sessions().keys()) - sessions_before
+            on_host = [s for s in new_sessions if self.msfclient.get_sessions()[s]['target_host'] == rhost]
+            if on_host:
+                session_id = str(sorted(on_host, key=int)[-1])
+                self.logger.info(f'Recovered privesc session #{session_id} for {rhost} via session diff.')
+                return session_id
+            time.sleep(delay)
+        return None
 
     def os_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:
         info: dict[str, Any] = {'success': False}
@@ -386,9 +410,9 @@ class EmulationNetwork():
         running_processes = {process: False for process in self.scenario.processes}
 
         if os == 'windows':
-            # the weak service is demand-start (not always running), so query it by name
-            sc_output = self.msfclient.run_shell_command(session_id, 'sc query NASimWeakSvc', os='windows')
-            if ('does not exist' not in sc_output.lower() and 'NASimWeakSvc' in sc_output
+            # the misconfigured service is demand-start (not always running), so query it by name
+            sc_output = self.msfclient.run_shell_command(session_id, 'sc query MisconfiguredSvc', os='windows')
+            if ('does not exist' not in sc_output.lower() and 'MisconfiguredSvc' in sc_output
                     and 'misconfiguredsvc_windows_system' in running_processes):
                 running_processes['misconfiguredsvc_windows_system'] = True
         else:
