@@ -1,10 +1,4 @@
-# Clean, process-gated eval scenario, generated from baseline_scenarios/md_entry_dmz_three_subnets.v2.yaml by
-# `python -m nasimemu_enhanced.scenarios.clean_variants --out-dir scenarios baseline_scenarios/md_entry_dmz_three_subnets.v2.yaml`.
-# The ungated kernel privesc is replaced by process-gated privescs:
-# pe_docker (linux, gated by docker_linux_daemon) and pe_service_permissions
-# (windows, gated by misconfiguredsvc_windows_system), so the agent cannot cheat
-# its way to root. The upstream-identical source stays in baseline_scenarios/ as
-# the parity fixture.
+# Clean, process-gated eval scenario. Baseline (with pe_kernel) in baseline_scenarios/; see scenarios/README.md.
 # This is special scenario format, that leaves some variables to chance. Not compatible with the original nasim generator/loader.
 
 subnets: [1, 6-10, 6-10, 4-6] # ranges of hosts in subnets

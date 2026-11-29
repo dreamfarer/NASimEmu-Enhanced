@@ -5,18 +5,15 @@ This folder holds the **clean, process-gated eval scenarios**: the ungated
 replaced by process-gated privescs, `pe_docker` (linux, gated by the
 `docker_linux_daemon` process) and `pe_service_permissions` (windows, gated by
 `misconfiguredsvc_windows_system`). Processes are declared plainly, like services
-(no `~` filler). These are the scenarios an agent is trained and evaluated on.
+(no `~` filler). These are the scenarios an agent is trained and evaluated on, and
+they are edited directly like any other scenario.
 
 The **baseline scenarios** live in `../baseline_scenarios/`. They are kept
 byte-identical to upstream NASimEmu (they still carry `pe_kernel`) and serve only
-as the upstream-parity fixtures and for the pretrained baseline models. Do not
-edit them; the clean scenarios here are generated from them with:
-
-```
-python -m nasimemu_enhanced.scenarios.clean_variants --out-dir scenarios baseline_scenarios/*.v2.yaml
-```
-
-(console script: `nasimemu-clean-scenarios`).
+as the upstream-parity fixtures and for the pretrained baseline models; do not
+edit them. Each clean scenario here corresponds to a baseline of the same name,
+with `pe_kernel` replaced by the two process-gated privescs and the two processes
+declared.
 
 For each scenario there is a `*.v2.yaml` file (the nasim scenario); the `*.vagrant`
 (Vagrant) and `*.rsc` (RouterOS) files for emulation are generated with
