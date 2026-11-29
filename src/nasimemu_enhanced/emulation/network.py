@@ -4,7 +4,7 @@ from typing import Any
 from nasimemu_enhanced.simulation.host_vector import HostVector
 from nasimemu_enhanced.scenarios.host import Host
 
-import logging, random
+import logging, random, time
 import numpy as np, ipaddress
 from numpy.typing import NDArray
 
@@ -277,11 +277,19 @@ class EmulationNetwork():
             return host_vecs, info
 
         session_id_user = int(random.choice(list(sessions)))
+        sessions_before = set(self.msfclient.get_sessions().keys())
 
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
+        elif a.name == 'pe_docker':
+            session_id = self.msfclient.privesc_docker_daemon(rhost, session_id_user)
+        elif a.name == 'pe_service_permissions':
+            session_id = self.msfclient.privesc_service_permissions(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
+
+        if session_id is None:
+            session_id = self._await_new_session(rhost, sessions_before)
 
         if session_id is None:
             self.logger.warning(f'Privesc {a} failed')
@@ -289,12 +297,27 @@ class EmulationNetwork():
             return host_vecs, info
 
         else:
-
             host_vec = self._post_exploitation(session_id, a.os, a.target)
             host_vecs = np.vstack([host_vec, self._get_action_result()])
             info['success'] = True
 
             return host_vecs, info
+
+    def _await_new_session(self, rhost: str, sessions_before: set[str], retries: int = 6, delay: int = 5) -> str | None:
+        """Recover a privesc session the module opened just after its console read returned.
+
+        Returns the newest session on ``rhost`` that was not present in
+        ``sessions_before``, or ``None`` if none appears within ``retries`` polls.
+        """
+        for _ in range(retries):
+            new_sessions = set(self.msfclient.get_sessions().keys()) - sessions_before
+            on_host = [s for s in new_sessions if self.msfclient.get_sessions()[s]['target_host'] == rhost]
+            if on_host:
+                session_id = str(sorted(on_host, key=int)[-1])
+                self.logger.info(f'Recovered privesc session #{session_id} for {rhost} via session diff.')
+                return session_id
+            time.sleep(delay)
+        return None
 
     def os_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:
         info: dict[str, Any] = {'success': False}
@@ -357,10 +380,37 @@ class EmulationNetwork():
         info['success'] = True
         return host_vecs, info
 
-    def process_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:      # TODO, currently - no processes
+    def process_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:
         info: dict[str, Any] = {'success': False}
 
-        host = Host(a.target, os=dict(), services=dict(), processes=dict(), firewall=None, value=0, discovery_value=0.,
+        rhost = self._target_to_ip(a.target)
+        sessions = self.msfclient.get_sessions_filtered(ip=rhost)
+
+        if len(sessions) == 0:
+            self.logger.warning(f'No available session for action {a}')
+            host = Host(a.target, os=dict(), services=dict(), processes=dict(), firewall=None, value=0, discovery_value=0.,
+                            compromised=False, reachable=False, discovered=False, access=0)
+            host_vec = HostVector.vectorize(host, None).numpy()
+            return np.vstack([host_vec, self._get_action_result()]), info
+
+        session_id = int(random.choice(list(sessions)))
+
+        os = self.msfclient.get_os_by_cmd(session_id) or 'linux'
+        running_processes = {process: False for process in self.scenario.processes}
+
+        if os == 'windows':
+            sc_output = self.msfclient.run_shell_command(session_id, 'sc query MisconfiguredSvc', os='windows')
+            if ('does not exist' not in sc_output.lower() and 'MisconfiguredSvc' in sc_output
+                    and 'misconfiguredsvc_windows_system' in running_processes):
+                running_processes['misconfiguredsvc_windows_system'] = True
+        else:
+            ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
+            if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
+                running_processes['docker_linux_daemon'] = True
+
+        self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
+
+        host = Host(a.target, os=dict(), services=dict(), processes=running_processes, firewall=None, value=0, discovery_value=0.,
                         compromised=False, reachable=False, discovered=False, access=0)
         host_vec = HostVector.vectorize(host, None).numpy()
 

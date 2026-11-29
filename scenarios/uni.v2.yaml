@@ -44,7 +44,8 @@ services:
 sensitive_services:
   - 3306_any_mysql
 processes:
-  - ~
+  - docker_linux_daemon
+  - misconfiguredsvc_windows_system
 exploits:
   e_proftpd:
     service: 21_linux_proftpd
@@ -77,9 +78,15 @@ exploits:
     cost: 1
     access: user
 privilege_escalation:
-  pe_kernel:
-    process: ~
+  pe_docker:
+    process: docker_linux_daemon
     os: linux
+    prob: 0.8
+    cost: 1
+    access: root
+  pe_service_permissions:
+    process: misconfiguredsvc_windows_system
+    os: windows
     prob: 0.8
     cost: 1
     access: root

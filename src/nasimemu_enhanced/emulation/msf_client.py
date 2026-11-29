@@ -8,7 +8,7 @@ from pymetasploit3.msfrpc import MsfRpcClient, MsfError, PayloadModule
 import time, re
 import logging
 
-from .msf_modules import MsfModuleMixin, _group1
+from .msf_modules import MsfModuleMixin
 
 
 class _SharedSessionMsfRpcClient(MsfRpcClient):  # type: ignore[misc]
@@ -109,15 +109,20 @@ class MsfClient(MsfModuleMixin):
             seconds_elapsed += 1
 
     def get_session_id(self, result: str, rhost: str) -> str | None:
-        lines = [line for line in result.split('\n') if '[*] Session ' in line]
+        patterns = (
+            re.compile(r".*\bSession (\d+) created\b.*"),
+            re.compile(r".* session (\d+) opened\b.*"),
+        )
+        for line in result.split('\n'):
+            for pattern in patterns:
+                match = pattern.match(line)
+                if match is not None:
+                    session_id = match.group(1)
+                    self.logger.info(f"Opened new session #{session_id} for {rhost}")
+                    return session_id
 
-        if len(lines) == 0:
-            self.logger.info("No session created.")
-            return None
-
-        session_id = _group1(re.match(r".* Session (\d+) created .*", lines[0]))
-        self.logger.info(f"Opened new session #{session_id} for {rhost}")
-        return session_id
+        self.logger.info("No session created.")
+        return None
 
     def run_module(self, module_type: str, module_name: str, module_params: dict[str, Any], payload_name: str | None = None, payload_params: dict[str, Any] | None = None, forced_params: dict[str, Any] | None = None, run_with_console: bool = True, verbose: bool = False) -> Any:
         self.logger.info(f"Executing {module_type}:{module_name} with params {module_params}")
