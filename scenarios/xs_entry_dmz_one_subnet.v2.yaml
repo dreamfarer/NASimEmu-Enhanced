@@ -1,3 +1,10 @@
+# Clean, process-gated eval scenario, generated from baseline_scenarios/xs_entry_dmz_one_subnet.v2.yaml by
+# `python -m nasimemu_enhanced.scenarios.clean_variants --out-dir scenarios baseline_scenarios/xs_entry_dmz_one_subnet.v2.yaml`.
+# The ungated kernel privesc is replaced by process-gated privescs:
+# pe_docker (linux, gated by docker_linux_daemon) and pe_service_permissions
+# (windows, gated by misconfiguredsvc_windows_system), so the agent cannot cheat
+# its way to root. The upstream-identical source stays in baseline_scenarios/ as
+# the parity fixture.
 # This is special scenario format, that leaves some variables to chance. Not compatible with the original nasim generator/loader.
 
 subnets: [1, 1] # ranges of hosts in subnets
@@ -25,7 +32,8 @@ services:
 sensitive_services:
   - 3306_any_mysql
 processes:
-  - ~
+  - docker_linux_daemon
+  - misconfiguredsvc_windows_system
 exploits:
   e_proftpd:
     service: 21_linux_proftpd
@@ -58,9 +66,15 @@ exploits:
     cost: 1
     access: user
 privilege_escalation:
-  pe_kernel:
-    process: ~
+  pe_docker:
+    process: docker_linux_daemon
     os: linux
+    prob: 1.0
+    cost: 1
+    access: root
+  pe_service_permissions:
+    process: misconfiguredsvc_windows_system
+    os: windows
     prob: 1.0
     cost: 1
     access: root
