@@ -1,4 +1,3 @@
-# Clean, process-gated eval scenario. Baseline (with pe_kernel) in baseline_scenarios/; see scenarios/README.md.
 # This is special scenario format, that leaves some variables to chance. Not compatible with the original nasim generator/loader.
 
 subnets: [1, 6-10, 6-10] # ranges of hosts in subnets

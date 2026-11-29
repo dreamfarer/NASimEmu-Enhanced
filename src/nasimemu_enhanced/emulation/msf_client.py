@@ -109,10 +109,6 @@ class MsfClient(MsfModuleMixin):
             seconds_elapsed += 1
 
     def get_session_id(self, result: str, rhost: str) -> str | None:
-        # Match both "[*] Session N created in the background." (printed by `run -z`) and
-        # "[*] <Meterpreter|Command shell> session N opened (...)". Some local exploits
-        # with a reverse payload only print the latter before the console read returns,
-        # so matching the "created" line alone would miss the (real) session.
         patterns = (
             re.compile(r".*\bSession (\d+) created\b.*"),
             re.compile(r".* session (\d+) opened\b.*"),

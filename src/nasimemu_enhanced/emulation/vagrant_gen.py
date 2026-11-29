@@ -89,7 +89,6 @@ end
     @staticmethod
     def _get_provision_line(os: dict[str, bool], services: dict[str, bool], processes: dict[str, bool], ip: str, subnet: int, varname: str, is_sensitive: bool) -> str | None:
         enabled_services = [service for service in services if services[service]]
-        # the null process `~` (None) is a filler, never provisioned
         enabled_processes = [process for process in processes if process is not None and processes[process]]
         if 'windows' in os and os['windows']:
             add_loot_line = f"{varname}.vm.provision \"shell\", path: 'target/windows-insert-loot.ps1'" if is_sensitive else ""

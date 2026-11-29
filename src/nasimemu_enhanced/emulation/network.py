@@ -277,10 +277,6 @@ class EmulationNetwork():
             return host_vecs, info
 
         session_id_user = int(random.choice(list(sessions)))
-
-        # snapshot sessions first: a reverse-payload privesc can open its root session a
-        # few seconds after the module's console read returns, so the wrapper may hand
-        # back None even though the escalation succeeded. We then recover it by diff.
         sessions_before = set(self.msfclient.get_sessions().keys())
 
         if a.name == 'pe_kernel':
@@ -301,7 +297,6 @@ class EmulationNetwork():
             return host_vecs, info
 
         else:
-
             host_vec = self._post_exploitation(session_id, a.os, a.target)
             host_vecs = np.vstack([host_vec, self._get_action_result()])
             info['success'] = True
@@ -391,7 +386,6 @@ class EmulationNetwork():
         rhost = self._target_to_ip(a.target)
         sessions = self.msfclient.get_sessions_filtered(ip=rhost)
 
-        # processes can only be scanned with local access (an existing session)
         if len(sessions) == 0:
             self.logger.warning(f'No available session for action {a}')
             host = Host(a.target, os=dict(), services=dict(), processes=dict(), firewall=None, value=0, discovery_value=0.,
@@ -401,16 +395,10 @@ class EmulationNetwork():
 
         session_id = int(random.choice(list(sessions)))
 
-        # the ProcessScan action carries no OS, so detect it from the session to pick
-        # the right enumeration command (ps on linux, tasklist/sc query on windows)
         os = self.msfclient.get_os_by_cmd(session_id) or 'linux'
-
-        # keep the full scenario process list in order (incl. the null `~` filler):
-        # HostVector maps processes by position, so dropping entries would misalign slots
         running_processes = {process: False for process in self.scenario.processes}
 
         if os == 'windows':
-            # the misconfigured service is demand-start (not always running), so query it by name
             sc_output = self.msfclient.run_shell_command(session_id, 'sc query MisconfiguredSvc', os='windows')
             if ('does not exist' not in sc_output.lower() and 'MisconfiguredSvc' in sc_output
                     and 'misconfiguredsvc_windows_system' in running_processes):
