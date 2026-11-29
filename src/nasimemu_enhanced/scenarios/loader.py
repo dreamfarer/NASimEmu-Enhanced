@@ -336,8 +336,6 @@ class ScenarioLoaderV2:
 
                     # skewed distribution: each element has a weight p^n
                     def skew_dist(n: int, p: float = 0.5) -> int:
-                        # an empty pool (e.g. an OS with no eligible process) yields 0,
-                        # so processes can be declared like services without a filler
                         if n == 0:
                             return 0
                         vals = np.arange(n) + 1
