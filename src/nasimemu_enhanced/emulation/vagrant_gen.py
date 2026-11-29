@@ -96,6 +96,7 @@ end
             return f"""
         {varname}.vm.synced_folder 'target', '/vagrant'
         {varname}.vm.provision "shell", path: 'target/windows-service-script.ps1', args: '-services {",".join(enabled_services)} -ip {ip}'
+        {varname}.vm.provision "shell", path: 'target/windows-process-script.ps1', args: '-processes {",".join(enabled_processes)}'
         {varname}.winrm.retry_limit = 100
         {varname}.winrm.retry_delay = 10
         {varname}.vm.provision "shell", path: 'target/windows-setup-network.ps1', args: '-subnetid {subnet}'

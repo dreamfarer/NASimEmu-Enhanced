@@ -282,6 +282,8 @@ class EmulationNetwork():
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
         elif a.name == 'pe_docker':
             session_id = self.msfclient.privesc_docker_daemon(rhost, session_id_user)
+        elif a.name == 'pe_service_permissions':
+            session_id = self.msfclient.privesc_service_permissions(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
 
@@ -374,14 +376,25 @@ class EmulationNetwork():
             return np.vstack([host_vec, self._get_action_result()]), info
 
         session_id = int(random.choice(list(sessions)))
-        ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
+
+        # the ProcessScan action carries no OS, so detect it from the session to pick
+        # the right enumeration command (ps on linux, tasklist/sc query on windows)
+        os = self.msfclient.get_os_by_cmd(session_id) or 'linux'
 
         # keep the full scenario process list in order (incl. the null `~` filler):
         # HostVector maps processes by position, so dropping entries would misalign slots
         running_processes = {process: False for process in self.scenario.processes}
 
-        if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
-            running_processes['docker_linux_daemon'] = True
+        if os == 'windows':
+            # the weak service is demand-start (not always running), so query it by name
+            sc_output = self.msfclient.run_shell_command(session_id, 'sc query NASimWeakSvc', os='windows')
+            if ('does not exist' not in sc_output.lower() and 'NASimWeakSvc' in sc_output
+                    and 'misconfiguredsvc_windows_system' in running_processes):
+                running_processes['misconfiguredsvc_windows_system'] = True
+        else:
+            ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
+            if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
+                running_processes['docker_linux_daemon'] = True
 
         self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
 

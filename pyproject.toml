@@ -38,6 +38,7 @@ network = [
 
 [project.scripts]
 nasimemu-server = "nasimemu_enhanced.network.server:main"
+nasimemu-clean-scenarios = "nasimemu_enhanced.scenarios.clean_variants:main"
 
 [project.urls]
 Homepage = "https://github.com/dreamfarer/NASimEmu-Enhanced"
