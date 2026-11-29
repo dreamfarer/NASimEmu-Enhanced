@@ -87,8 +87,10 @@ end
         """)
 
     @staticmethod
-    def _get_provision_line(os: dict[str, bool], services: dict[str, bool], ip: str, subnet: int, varname: str, is_sensitive: bool) -> str | None:
+    def _get_provision_line(os: dict[str, bool], services: dict[str, bool], processes: dict[str, bool], ip: str, subnet: int, varname: str, is_sensitive: bool) -> str | None:
         enabled_services = [service for service in services if services[service]]
+        # the null process `~` (None) is a filler, never provisioned
+        enabled_processes = [process for process in processes if process is not None and processes[process]]
         if 'windows' in os and os['windows']:
             add_loot_line = f"{varname}.vm.provision \"shell\", path: 'target/windows-insert-loot.ps1'" if is_sensitive else ""
             return f"""
@@ -114,6 +116,7 @@ end
         {varname}.ssh.extra_args = ["-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa"]
         {varname}.vm.synced_folder 'target', '/vagrant', type: 'rsync'
         {varname}.vm.provision "shell", path: 'target/linux-service-script.sh', args: '{" ".join(enabled_services)}'
+        {varname}.vm.provision "shell", path: 'target/linux-process-script.sh', args: '{" ".join(enabled_processes)}'
         {varname}.vm.provision "shell", path: 'target/bootstrap.sh'
         {varname}.vm.provision "shell", path: 'target/linux-setup-network.py', args: '-subnetid {subnet}'
         {add_loot_line}
@@ -152,7 +155,7 @@ end
         assert box_info is not None
         box, box_version = box_info
         netmask = "255.255.255.0" 
-        provision = self._get_provision_line(host.os, host.services, ip, subnet, varname, is_sensitive)
+        provision = self._get_provision_line(host.os, host.services, host.processes, ip, subnet, varname, is_sensitive)
 
         self.vagrant_file.write(self._get_host_description(varname, hostname, ip, box, box_version, netmask, provision))
 

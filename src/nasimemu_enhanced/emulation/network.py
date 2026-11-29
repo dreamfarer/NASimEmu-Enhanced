@@ -280,6 +280,8 @@ class EmulationNetwork():
 
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
+        elif a.name == 'pe_docker':
+            session_id = self.msfclient.privesc_docker_daemon(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
 
@@ -357,10 +359,33 @@ class EmulationNetwork():
         info['success'] = True
         return host_vecs, info
 
-    def process_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:      # TODO, currently - no processes
+    def process_scan(self, a: Any) -> tuple[NDArray[Any], dict[str, Any]]:
         info: dict[str, Any] = {'success': False}
 
-        host = Host(a.target, os=dict(), services=dict(), processes=dict(), firewall=None, value=0, discovery_value=0.,
+        rhost = self._target_to_ip(a.target)
+        sessions = self.msfclient.get_sessions_filtered(ip=rhost)
+
+        # processes can only be scanned with local access (an existing session)
+        if len(sessions) == 0:
+            self.logger.warning(f'No available session for action {a}')
+            host = Host(a.target, os=dict(), services=dict(), processes=dict(), firewall=None, value=0, discovery_value=0.,
+                            compromised=False, reachable=False, discovered=False, access=0)
+            host_vec = HostVector.vectorize(host, None).numpy()
+            return np.vstack([host_vec, self._get_action_result()]), info
+
+        session_id = int(random.choice(list(sessions)))
+        ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
+
+        # keep the full scenario process list in order (incl. the null `~` filler):
+        # HostVector maps processes by position, so dropping entries would misalign slots
+        running_processes = {process: False for process in self.scenario.processes}
+
+        if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
+            running_processes['docker_linux_daemon'] = True
+
+        self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
+
+        host = Host(a.target, os=dict(), services=dict(), processes=running_processes, firewall=None, value=0, discovery_value=0.,
                         compromised=False, reachable=False, discovered=False, access=0)
         host_vec = HostVector.vectorize(host, None).numpy()
 
