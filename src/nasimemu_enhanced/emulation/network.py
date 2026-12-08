@@ -281,10 +281,10 @@ class EmulationNetwork():
 
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
-        elif a.name == 'pe_docker':
-            session_id = self.msfclient.privesc_docker_daemon(rhost, session_id_user)
-        elif a.name == 'pe_service_permissions':
-            session_id = self.msfclient.privesc_service_permissions(rhost, session_id_user)
+        elif a.name == 'pe_apport':
+            session_id = self.msfclient.privesc_apport(rhost, session_id_user)
+        elif a.name == 'pe_windscribe':
+            session_id = self.msfclient.privesc_windscribe(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
 
@@ -399,14 +399,24 @@ class EmulationNetwork():
         running_processes = {process: False for process in self.scenario.processes}
 
         if os == 'windows':
-            sc_output = self.msfclient.run_shell_command(session_id, 'sc query MisconfiguredSvc', os='windows')
-            if ('does not exist' not in sc_output.lower() and 'MisconfiguredSvc' in sc_output
-                    and 'misconfiguredsvc_windows_system' in running_processes):
-                running_processes['misconfiguredsvc_windows_system'] = True
+            # The Windscribe VPN client's WindscribeService (CVE-2018-11479) is a
+            # long-running LocalSystem service. Unlike a built-in Windows service it
+            # only exists when the outdated, vulnerable client is installed, so its
+            # mere presence is the per-host "process present" signal
+            # (up-windscribe.ps1 installs and registers it, down-windscribe.ps1
+            # removes it).
+            sc_output = self.msfclient.run_shell_command(session_id, 'sc query WindscribeService', os='windows').lower()
+            if ('does not exist' not in sc_output and 'windscribeservice' in sc_output
+                    and 'windscribe_windows_system' in running_processes):
+                running_processes['windscribe_windows_system'] = True
         else:
-            ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
-            if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
-                running_processes['docker_linux_daemon'] = True
+            # Apport is not a long-running daemon; when the outdated, vulnerable
+            # package is installed its crash handler registers itself in
+            # kernel.core_pattern, so we read that as the per-host "process
+            # present" signal (up-apport.sh sets it, down-apport.sh clears it).
+            core_pattern = self.msfclient.run_shell_command(session_id, 'cat /proc/sys/kernel/core_pattern')
+            if 'apport' in core_pattern and 'apport_linux_service' in running_processes:
+                running_processes['apport_linux_service'] = True
 
         self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
 

@@ -2,14 +2,14 @@
 
 disable_everything()
 {
-  echo "Disabling all processes"
+  echo "Disabling all process-gated privesc daemons"
 
-  /vagrant/linux-up-down-script/down-docker.sh
+  /vagrant/linux-up-down-script/down-apport.sh
 }
 
-docker_daemon()
+apport_service()
 {
-  /vagrant/linux-up-down-script/up-docker.sh
+  /vagrant/linux-up-down-script/up-apport.sh
 }
 
 disable_everything
@@ -17,8 +17,8 @@ disable_everything
 for option in "$@"
 do
   case $option in
-    "docker_linux_daemon")
-      docker_daemon
+    "apport_linux_service")
+      apport_service
       ;;
     *)
       >&2 echo "Unknown arg : $option"
