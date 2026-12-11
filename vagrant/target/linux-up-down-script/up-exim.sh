@@ -185,10 +185,44 @@ s.close()
 PYEOF
 chmod +x "${EXIM_PREFIX}/cve-inject.py"
 
-# Stop any stale daemon, then start fresh.
+# The stock Debian exim4 is a patched build that also listens on :25. It must
+# be stopped and kept off across reboots so the vulnerable CVE build owns the
+# port; otherwise cve-inject.py reaches the patched MTA and nothing runs as root.
+service exim4 stop 2>/dev/null || true
+update-rc.d exim4 disable >/dev/null 2>&1 || true
+
+# Stop any stale CVE daemon, then start fresh.
 [ -f "${EXIM_PID}" ] && kill "$(cat "${EXIM_PID}")" 2>/dev/null || true
 sleep 1
 "${EXIM_PREFIX}/bin/exim" -bd -q30m -oP "${EXIM_PID}"
+
+# Reboot-persistence: up-exim.sh only runs at provision time, so register a
+# sysvinit service that keeps exim4 off and (re)starts the CVE daemon at boot.
+cat > /etc/init.d/nasim-exim-cve <<'INITEOF'
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          nasim-exim-cve
+# Required-Start:    $network $remote_fs
+# Required-Stop:     $network $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Vulnerable Exim 4.91 (CVE-2019-10149) for the NASimEmu lab
+### END INIT INFO
+case "$1" in
+  start)
+    service exim4 stop 2>/dev/null || true
+    [ -x /opt/exim/bin/exim ] && /opt/exim/bin/exim -bd -q30m -oP /var/run/exim-cve.pid || true
+    ;;
+  stop)
+    [ -f /var/run/exim-cve.pid ] && kill "$(cat /var/run/exim-cve.pid)" 2>/dev/null || true
+    rm -f /var/run/exim-cve.pid
+    ;;
+  *) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac
+exit 0
+INITEOF
+chmod 755 /etc/init.d/nasim-exim-cve
+update-rc.d nasim-exim-cve defaults >/dev/null 2>&1 || true
 
 echo "Exim installed: $("${EXIM_PREFIX}/bin/exim" --version 2>&1 | grep 'Exim version')"
 echo "Listening: $(ss -tlnp 2>/dev/null | grep ':25 ' || echo 'NOT LISTENING')"
