@@ -43,6 +43,7 @@ sensitive_services:
 processes:
   - apport_linux_service
   - windscribe_windows_system
+  - exim_linux_service
 exploits:
   e_proftpd:
     service: 21_linux_proftpd
@@ -84,6 +85,12 @@ privilege_escalation:
   pe_windscribe:
     process: windscribe_windows_system
     os: windows
+    prob: 0.8
+    cost: 1
+    access: root
+  pe_exim:
+    process: exim_linux_service
+    os: linux
     prob: 0.8
     cost: 1
     access: root

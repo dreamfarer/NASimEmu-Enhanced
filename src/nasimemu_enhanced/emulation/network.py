@@ -285,6 +285,8 @@ class EmulationNetwork():
             session_id = self.msfclient.privesc_apport(rhost, session_id_user)
         elif a.name == 'pe_windscribe':
             session_id = self.msfclient.privesc_windscribe(rhost, session_id_user)
+        elif a.name == 'pe_exim':
+            session_id = self.msfclient.privesc_exim_deliver_message(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
 
@@ -417,6 +419,14 @@ class EmulationNetwork():
             core_pattern = self.msfclient.run_shell_command(session_id, 'cat /proc/sys/kernel/core_pattern')
             if 'apport' in core_pattern and 'apport_linux_service' in running_processes:
                 running_processes['apport_linux_service'] = True
+
+            if 'exim_linux_service' in running_processes:
+                exim_check = self.msfclient.run_shell_command(
+                    session_id,
+                    'pgrep exim && echo EXIM_RUNNING',
+                )
+                if 'EXIM_RUNNING' in exim_check:
+                    running_processes['exim_linux_service'] = True
 
         self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
 
