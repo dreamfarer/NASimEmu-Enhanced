@@ -321,7 +321,17 @@ class EmulationNetwork():
             host_vecs = np.array([[self._get_action_result()]])
             return host_vecs, info
 
-        session_id_user = int(random.choice(list(sessions)))
+        if a.name == 'pe_windscribe':
+            native = {k: v for k, v in sessions.items()
+                      if v.get('type') == 'meterpreter' and v.get('arch', '') != 'java'}
+            if not native:
+                self.logger.warning('pe_windscribe: no native meterpreter session on %s', rhost)
+                host_vecs = np.array([[self._get_action_result()]])
+                return host_vecs, info
+            session_id_user = int(random.choice(list(native)))
+        else:
+            session_id_user = int(random.choice(list(sessions)))
+
         sessions_before = set(self.msfclient.get_sessions().keys())
 
         if a.name == 'pe_kernel':
@@ -501,5 +511,9 @@ class EmulationNetwork():
 
         if a.is_process_scan():
             return self.process_scan(a)
+
+        if a.is_noop():
+            host_vecs = np.array([self._get_action_result()])
+            return host_vecs, {'success': True}
 
         raise NotImplementedError(a)
