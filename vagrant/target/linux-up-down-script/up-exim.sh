@@ -196,6 +196,15 @@ update-rc.d exim4 disable >/dev/null 2>&1 || true
 sleep 1
 "${EXIM_PREFIX}/bin/exim" -bd -q30m -oP "${EXIM_PID}"
 
+# Open the firewall for SMTP so the attacker subnet can reach the CVE exim.
+# metasploitable3 compiles iptables from /etc/iptables.d/* fragments via
+# rebuild-iptables (it writes /etc/iptables/rules.v4, restored at boot by
+# iptables-persistent). Port 25 is not a stock service, so without this
+# fragment the trailing "-A INPUT -j DROP" silently drops every inbound
+# connection to exim and the CVE chain can never reach it.
+printf -- '-A INPUT -p tcp --dport 25 -j ACCEPT\n' > /etc/iptables.d/1_exim
+/usr/sbin/rebuild-iptables || true
+
 # Reboot-persistence: up-exim.sh only runs at provision time, so register a
 # sysvinit service that keeps exim4 off and (re)starts the CVE daemon at boot.
 cat > /etc/init.d/nasim-exim-cve <<'INITEOF'
