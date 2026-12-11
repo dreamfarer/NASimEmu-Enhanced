@@ -77,9 +77,13 @@ class EmulationNetwork():
     def _cleanup_msf_state(self) -> None:
         """Kill all sessions and jobs so a new episode starts from a clean slate.
 
-        Before tearing down sessions, use any SYSTEM-level session on
-        Windows targets to restart WindscribeService (the named pipe is
-        single-shot and goes stale after a previous exploit attempt).
+        Before tearing down sessions, use any SYSTEM-level session on a
+        Windows target to fully restart WindscribeService. Its named pipe is
+        single-shot and goes stale after an exploit attempt, so the service
+        must actually be stopped and started again; a chained
+        ``taskkill & sc start`` races the Service Control Manager and often
+        leaves the original boot process alive with a dead pipe, which makes
+        the next pe_windscribe fail even though the service reports RUNNING.
         """
         sessions = self.msfclient.get_sessions()
         seen_hosts: set[str] = set()
@@ -99,14 +103,9 @@ class EmulationNetwork():
                 continue
             seen_hosts.add(host)
             try:
-                self.msfclient.run_shell_command(
-                    int(sid),
-                    'taskkill /F /IM WindscribeService.exe & sc start WindscribeService',
-                    os='windows',
-                )
-                time.sleep(5)
-            except Exception:
-                pass
+                self._restart_windscribe_service(int(sid))
+            except Exception as exc:
+                self.logger.warning('WindscribeService restart failed on %s: %s', host, exc)
 
         for sid in list(self.msfclient.get_sessions().keys()):
             try:
@@ -120,6 +119,32 @@ class EmulationNetwork():
                 pass
         time.sleep(3)
         self.logger.info('Cleaned up sessions and jobs')
+
+    def _restart_windscribe_service(self, session_id: int) -> None:
+        """Force-restart WindscribeService so the next pe_windscribe gets a fresh pipe.
+
+        A graceful ``sc stop`` is deliberately avoided: the service routinely
+        gets stuck in STOP_PENDING, and every ``multi/general/execute`` command
+        costs ~20s, so polling for a STOPPED state blows the episode budget.
+        Instead the process is force-killed (``taskkill /F``), given a moment
+        for the Service Control Manager to register the kill as STOPPED, then
+        started again. The kill and ``sc start`` are issued as *separate*
+        commands (never a single chained ``taskkill & sc start``), so the start
+        does not race a kill the SCM has not registered yet -- the chained form
+        left the original boot process alive with a dead, single-shot pipe.
+        """
+        msf = self.msfclient
+        for attempt in range(2):
+            msf.run_shell_command(session_id, 'taskkill /F /IM WindscribeService.exe', os='windows')
+            time.sleep(8)   # let the SCM register the kill as STOPPED before starting
+            msf.run_shell_command(session_id, 'sc start WindscribeService', os='windows')
+            time.sleep(6)   # let the service come up and (re)create the named pipe
+            state = msf.run_shell_command(session_id, 'sc query WindscribeService', os='windows')
+            if 'RUNNING' in state.upper():
+                self.logger.info('Recycled WindscribeService (fresh named pipe)')
+                return
+            self.logger.info('WindscribeService not RUNNING after restart attempt %d; retrying', attempt + 1)
+        self.logger.warning('WindscribeService may not have restarted cleanly')
 
     def initial_scan(self) -> NDArray[Any]:
         self._cleanup_msf_state()
