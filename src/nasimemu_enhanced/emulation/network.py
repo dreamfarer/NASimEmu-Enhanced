@@ -19,10 +19,6 @@ class EmulationNetwork():
         self.scenario = scenario
 
         self.logger = logging.getLogger("EmulationNetwork")
-        # start fresh - kill all sessions
-        # for session in self.msfclient.get_sessions():
-                # session.stop()
-
         self.observed_hosts: set[str] = set()
 
     @staticmethod
@@ -78,8 +74,57 @@ class EmulationNetwork():
         a_res =  np.zeros(self.host_dim)        # TODO: auxiliary action result - see observation.py from_action_result()
         return a_res
 
+    def _cleanup_msf_state(self) -> None:
+        """Kill all sessions and jobs so a new episode starts from a clean slate.
+
+        Before tearing down sessions, use any SYSTEM-level session on
+        Windows targets to restart WindscribeService (the named pipe is
+        single-shot and goes stale after a previous exploit attempt).
+        """
+        sessions = self.msfclient.get_sessions()
+        seen_hosts: set[str] = set()
+        for sid, info in sessions.items():
+            host = info.get('target_host', '')
+            if host in seen_hosts:
+                continue
+            platform = info.get('platform', '')
+            if 'win' not in platform:
+                continue
+            groups = ''
+            try:
+                groups = self.msfclient.run_shell_command(int(sid), 'whoami /groups', os='windows')
+            except Exception:
+                continue
+            if 'BUILTIN\\Administrators' not in groups:
+                continue
+            seen_hosts.add(host)
+            try:
+                self.msfclient.run_shell_command(
+                    int(sid),
+                    'taskkill /F /IM WindscribeService.exe & sc start WindscribeService',
+                    os='windows',
+                )
+                time.sleep(5)
+            except Exception:
+                pass
+
+        for sid in list(self.msfclient.get_sessions().keys()):
+            try:
+                self.msfclient.client.sessions.session(sid).stop()
+            except Exception:
+                pass
+        for jid in list(self.msfclient.client.jobs.list.keys()):
+            try:
+                self.msfclient.client.jobs.stop(jid)
+            except Exception:
+                pass
+        time.sleep(3)
+        self.logger.info('Cleaned up sessions and jobs')
 
     def initial_scan(self) -> NDArray[Any]:
+        self._cleanup_msf_state()
+        self.observed_hosts = set()
+
         result = self.msfclient.scan_portscan(WHOLE_NETWORK, ports='22')
         hosts = set([x.split(':')[0] for x in result])
 
