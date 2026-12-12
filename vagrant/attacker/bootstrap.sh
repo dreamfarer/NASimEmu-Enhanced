@@ -57,24 +57,13 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
 
-# Inter-subnet routes are not persistent on Linux (plain `route add`), so re-run
-# the existing route script at every boot, once eth1 has its lab IP.
-cat > /etc/systemd/system/nasim-routes.service <<'UNIT'
-[Unit]
-Description=NASimEmu inter-subnet routes
-After=network.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'for i in $(seq 1 30); do ip -4 addr show eth1 2>/dev/null | grep -q 192.168.0.100 && break; sleep 1; done; /usr/bin/python3 /vagrant/setup-network.py -subnetid 0'
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+# Inter-subnet routes are persisted separately by setup-network.py, which
+# installs an /etc/network/if-up.d hook so they are re-added on every `ifup
+# eth1` (a boot-time service cannot win: `vagrant up` re-applies the eth1 stanza
+# afterwards and flushes manually-added routes).
 
 systemctl daemon-reload
-systemctl enable --now nasim-msfrpcd.service nasim-payload-http.service nasim-routes.service
+systemctl enable --now nasim-msfrpcd.service nasim-payload-http.service
 
 sudo apt update
 sudo apt install -y lynx # lynx is a useful tool for debugging http servers

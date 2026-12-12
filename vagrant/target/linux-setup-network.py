@@ -6,47 +6,34 @@ import os, argparse
 parser = argparse.ArgumentParser()
 parser.add_argument('-subnetid', type=int)
 parser.add_argument('--boot', action='store_true',
-                    help='only add routes; used by the boot-time init service')
+                    help='accepted for backward compatibility with an older '
+                         'boot-time init service; behaviour is identical')
 args = parser.parse_args()
 
 # -----
 
-for subnet in range(10):
-    if subnet == args.subnetid:
-        continue
+remotes = [s for s in range(10) if s != args.subnetid]
 
-    os.system('route add -net 192.168.{remote_subnet}.0/24 gw 192.168.{local_subnet}.10'.format(remote_subnet=subnet, local_subnet=args.subnetid))
+# Add the inter-subnet routes now (reach every other subnet via this subnet's
+# router interface, 192.168.<subnetid>.10). This matters most for the return
+# path: a target must reach the attacker's subnet or its replies are lost.
+for subnet in remotes:
+    os.system('ip route replace 192.168.{remote}.0/24 via 192.168.{local}.10 dev eth1'.format(
+        remote=subnet, local=args.subnetid))
 
-if args.boot:
-    raise SystemExit(0)
-
-# Plain `route add` is not persistent on Ubuntu 14.04, so register a sysvinit
-# service that re-adds the routes at every boot (once eth1 has its lab IP).
-initscript = '/etc/init.d/nasim-net'
-script = '''#!/bin/sh
-### BEGIN INIT INFO
-# Provides:          nasim-net
-# Required-Start:    $network $remote_fs
-# Required-Stop:     $network $remote_fs
-# Default-Start:     2 3 4 5
-# Default-Stop:      0 1 6
-# Short-Description: NASimEmu inter-subnet routes
-### END INIT INFO
-case "$1" in
-  start)
-    for i in $(seq 1 30); do ip -4 addr show eth1 2>/dev/null | grep -q "inet 192.168.{sid}\\." && break; sleep 1; done
-    python3 /vagrant/linux-setup-network.py -subnetid {sid} --boot || true
-    ;;
-  stop) : ;;
-  *) echo "Usage: $0 {{start|stop}}"; exit 1 ;;
-esac
-exit 0
-'''.format(sid=args.subnetid)
-
+# Persist them. `vagrant up` rewrites and re-applies the eth1 stanza
+# (ifdown/ifup eth1) after any boot-time service has already run, flushing
+# manually-added routes, and the Vagrant provisioner that runs this script only
+# fires on the first `up`. An if-up.d hook re-adds the routes on every `ifup
+# eth1`, so they survive reboots and `vagrant up` alike.
+hook = '/etc/network/if-up.d/nasim-routes'
+body = ['#!/bin/sh', '[ "$IFACE" = "eth1" ] || exit 0']
+body += ['ip route replace 192.168.{remote}.0/24 via 192.168.{local}.10 dev eth1 || true'.format(
+    remote=s, local=args.subnetid) for s in remotes]
+body.append('exit 0')
 try:
-    with open(initscript, 'w') as f:
-        f.write(script)
-    os.chmod(initscript, 0o755)
-    os.system('update-rc.d nasim-net defaults >/dev/null 2>&1')
+    with open(hook, 'w') as f:
+        f.write('\n'.join(body) + '\n')
+    os.chmod(hook, 0o755)
 except PermissionError:
     pass
