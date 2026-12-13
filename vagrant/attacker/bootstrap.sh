@@ -67,12 +67,18 @@ systemctl enable --now nasim-msfrpcd.service nasim-payload-http.service
 
 sudo apt update
 sudo apt install -y lynx # lynx is a useful tool for debugging http servers
-echo "accept_all_cookies=on" >> /home/vagrant/.lynxrc
+# Idempotent: only append these convenience settings if not already present, so
+# re-provisioning does not pile up duplicate lines.
+grep -q "accept_all_cookies=on" /home/vagrant/.lynxrc 2>/dev/null || echo "accept_all_cookies=on" >> /home/vagrant/.lynxrc
 
 # partial search in console...
-echo 'autoload -U up-line-or-beginning-search' >> ~/.zshrc
-echo 'autoload -U down-line-or-beginning-search' >> ~/.zshrc
-echo 'zle -N up-line-or-beginning-search' >> ~/.zshrc
-echo 'zle -N down-line-or-beginning-search' >> ~/.zshrc
-echo 'bindkey "$key[Up]" up-line-or-beginning-search' >> ~/.zshrc
-echo 'bindkey "$key[Down]" down-line-or-beginning-search' >> ~/.zshrc
+if ! grep -q 'up-line-or-beginning-search' ~/.zshrc 2>/dev/null; then
+cat >> ~/.zshrc <<'ZRC'
+autoload -U up-line-or-beginning-search
+autoload -U down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey "$key[Up]" up-line-or-beginning-search
+bindkey "$key[Down]" down-line-or-beginning-search
+ZRC
+fi
