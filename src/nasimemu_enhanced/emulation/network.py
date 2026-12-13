@@ -513,9 +513,13 @@ class EmulationNetwork():
                 running_processes['apport_linux_service'] = True
 
             if 'exim_linux_service' in running_processes:
+                # Prove the CVE build is bound to :25 rather than matching any
+                # process named exim: ss works unprivileged and doesn't confuse
+                # the vulnerable /opt/exim/bin/exim with a stock exim4 that a
+                # future box variant might ship alongside it.
                 exim_check = self.msfclient.run_shell_command(
                     session_id,
-                    'pgrep exim && echo EXIM_RUNNING',
+                    "ss -ltn 2>/dev/null | grep -q ':25 ' && echo EXIM_RUNNING",
                 )
                 if 'EXIM_RUNNING' in exim_check:
                     running_processes['exim_linux_service'] = True
