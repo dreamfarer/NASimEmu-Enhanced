@@ -14,8 +14,13 @@ vagrant plugin install winrm-elevated
 
 ## Setting vagrant up
 First, Vagrant needs to be configured with the chosen scenario:
-```./setup_vagrant <scenario_file.yaml>```
-This command which will create `vagrant/Vagrantfile` and `vagrant/firewall.rsc` files.
+```./setup_vagrant.sh <scenario_file.yaml> [seed]```
+This creates `vagrant/Vagrantfile` and `vagrant/firewall.rsc`. The scenario's
+host configuration is drawn at random; pass an optional integer `seed` to render
+the exact same lab reproducibly (same hosts, OSes and services), or omit it for a
+fresh draw. These two files are generated artifacts (git-ignored) — to switch to
+a different emulated network, regenerate them with a different scenario or seed
+and rebuild the VMs with `vagrant destroy -f && vagrant up`.
 
 Next, go the the `vagrant` folder and start Vagrant:
 ```
@@ -30,6 +35,21 @@ You can login into individual hosts with `vagrant ssh attacker`, or `vagrant ssh
 
 ## Resetting emulation
 If you need to reset the emulation, run `vagrant destroy -f`, followed by `vagrant up`.
+
+Note that `vagrant up` on boxes that already exist (e.g. after `vagrant halt`)
+does **not** re-run the shell provisioners — a plain power-cycle relies on the
+`@reboot` / interface-up hooks to restore the attacker services, the vulnerable
+daemons and the routes.
+
+`vagrant up --provision` re-runs every provisioner idempotently (the RouterOS,
+attacker and target scripts all tolerate re-runs). The router's final provision
+step flushes the stale runtime forwarding state (connection tracking / fasttrack)
+left by rebuilding its firewall on a *live* router, so inter-subnet traffic keeps
+working after a `--provision` without a `vagrant reload router`.
+
+The cleanest way to validate the lab from a fully provisioned state is a
+`vagrant destroy -f` followed by `vagrant up`; a plain `vagrant halt && vagrant
+up` likewise comes up clean via the persistence hooks.
 
 ## Running NASimEmu
 By default, the Vagrant is configured to forward the `msfrcpd` to your localhost on port `55553`, which is also configured by default in `nasimemu_enhanced.emulation.msf_client`. Then, when creating an environment, use `emulation=True`, such as:
