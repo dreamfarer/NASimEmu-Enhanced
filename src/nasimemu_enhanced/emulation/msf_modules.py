@@ -6,10 +6,9 @@ post modules and scanners). They are kept apart from the RPC/session plumbing in
 and ``logger`` the stubs below declare for the type checker.
 """
 
-import random
 import re
-import string
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 
@@ -168,7 +167,13 @@ class MsfModuleMixin:
         # the attacker. Uses reverse_tcp because the target's host-level
         # iptables drops inbound connections on non-service ports.
         lport = 8183
-        payload_file = ''.join(random.choices(string.ascii_lowercase, k=10))
+        # Unique per attempt and independent of the (possibly seeded) global RNG.
+        # With a fixed episode seed, random.choices() repeated the same name every
+        # episode; if a prior privesc failed after the SUID injection, the stale
+        # payload is left root-owned (SUID) in sticky /tmp and the next episode's
+        # www-data wget cannot overwrite it ("Permission denied"). A fresh name
+        # per attempt makes a failed run non-poisoning.
+        payload_file = 'pe_exim_' + uuid.uuid4().hex[:12]
         payload_path = '/tmp/' + payload_file
 
         # Flush frozen messages from previous attempts so the queue doesn't clog.
@@ -219,7 +224,22 @@ class MsfModuleMixin:
                        if self.get_sessions()[s].get('session_host') == rhost
                        or self.get_sessions()[s].get('target_host') == rhost]
             if on_host:
-                return str(sorted(on_host, key=int)[-1])
+                root_session = sorted(on_host, key=int)[-1]
+                # Tidy up from the new root session: the payload is now a
+                # root-owned SUID file in sticky /tmp, so only root can unlink
+                # it (the already-running process keeps executing after the
+                # unlink), and flush the delivery queue so stale frozen
+                # messages don't accumulate across episodes.
+                try:
+                    self.run_shell_command(
+                        root_session,
+                        'rm -f {path}; '
+                        'rm -rf /var/spool/exim-cve/input/* /var/spool/exim-cve/msglog/* 2>/dev/null; '
+                        'echo CLEANUP_OK'.format(path=payload_path),
+                    )
+                except Exception as exc:
+                    self.logger.warning('exim: post-exploit cleanup failed: %s', exc)
+                return str(root_session)
         return None
 
     def privesc_windscribe(self, rhost: str, session_id: Any) -> str | None:
@@ -307,7 +327,12 @@ class MsfModuleMixin:
                 module_params = {'RHOSTS': rhosts, 'RPORT': port, 'THREADS': threads, 'DICTIONARY': '/vagrant/http_dir.txt'},
                 run_with_console = True
         )
-        result = [line for line in result.split('\n') if '[+] Found' in line and ' 200 ' in line]
+        # dir_scanner reports each probed path with its HTTP status. Besides a
+        # plain 200, treat redirects and 403 as "exists": Drupal redirects its
+        # bare /drupal/ directory (301/302), so a 200-only filter missed it even
+        # though the folder is present in the dictionary and exploitable.
+        result = [line for line in result.split('\n')
+                  if '[+] Found' in line and re.search(r' (200|301|302|403) ', line)]
         print(result)
         result = [_group1(re.match(r".*https?://.+/(.+)/ [0-9]+ .*", x)) for x in result]
 
