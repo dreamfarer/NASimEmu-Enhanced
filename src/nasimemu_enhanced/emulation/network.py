@@ -138,11 +138,23 @@ class EmulationNetwork():
             msf.run_shell_command(session_id, 'taskkill /F /IM WindscribeService.exe', os='windows')
             time.sleep(8)   # let the SCM register the kill as STOPPED before starting
             msf.run_shell_command(session_id, 'sc start WindscribeService', os='windows')
-            time.sleep(6)   # let the service come up and (re)create the named pipe
-            state = msf.run_shell_command(session_id, 'sc query WindscribeService', os='windows')
-            if 'RUNNING' in state.upper():
-                self.logger.info('Recycled WindscribeService (fresh named pipe)')
-                return
+            # Poll for RUNNING instead of assuming a single fixed settle: the
+            # service usually sits in START_PENDING longer than one short wait,
+            # so a one-shot check reports "not RUNNING" and the old code then
+            # re-killed a service that was simply still coming up. Each
+            # `sc query` already costs ~20s (the meterpreter execute latency),
+            # which doubles as the delay between polls. START_PENDING means
+            # "keep waiting"; only a genuine STOPPED/absent state falls through
+            # to a fresh kill+start on the next outer attempt.
+            for _ in range(4):
+                time.sleep(4)
+                state = msf.run_shell_command(session_id, 'sc query WindscribeService', os='windows').upper()
+                if 'RUNNING' in state:
+                    self.logger.info('Recycled WindscribeService (fresh named pipe)')
+                    return
+                if 'START_PENDING' in state:
+                    continue   # still coming up; keep polling without re-killing
+                break          # STOPPED / unexpected -> redo the full kill+start
             self.logger.info('WindscribeService not RUNNING after restart attempt %d; retrying', attempt + 1)
         self.logger.warning('WindscribeService may not have restarted cleanly')
 
