@@ -31,7 +31,6 @@ services:
 sensitive_services:
   - 3306_any_mysql  
 processes:
-  - apport_linux_service
   - windscribe_windows_system
   - exim_linux_service
 exploits:
@@ -66,12 +65,6 @@ exploits:
     cost: 1
     access: user
 privilege_escalation:
-  pe_apport:
-    process: apport_linux_service
-    os: linux
-    prob: 1.0
-    cost: 1
-    access: root
   pe_windscribe:
     process: windscribe_windows_system
     os: windows

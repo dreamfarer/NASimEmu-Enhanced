@@ -373,8 +373,6 @@ class EmulationNetwork():
 
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
-        elif a.name == 'pe_apport':
-            session_id = self.msfclient.privesc_apport(rhost, session_id_user)
         elif a.name == 'pe_windscribe':
             session_id = self.msfclient.privesc_windscribe(rhost, session_id_user)
         elif a.name == 'pe_exim':
@@ -504,14 +502,6 @@ class EmulationNetwork():
                     and 'windscribe_windows_system' in running_processes):
                 running_processes['windscribe_windows_system'] = True
         else:
-            # Apport is not a long-running daemon; when the outdated, vulnerable
-            # package is installed its crash handler registers itself in
-            # kernel.core_pattern, so we read that as the per-host "process
-            # present" signal (up-apport.sh sets it, down-apport.sh clears it).
-            core_pattern = self.msfclient.run_shell_command(session_id, 'cat /proc/sys/kernel/core_pattern')
-            if 'apport' in core_pattern and 'apport_linux_service' in running_processes:
-                running_processes['apport_linux_service'] = True
-
             if 'exim_linux_service' in running_processes:
                 # Prove the CVE build is bound to :25 rather than matching any
                 # process named exim: ss works unprivileged and doesn't confuse
