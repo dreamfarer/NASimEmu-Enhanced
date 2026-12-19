@@ -15,12 +15,16 @@ vagrant plugin install winrm-elevated
 ## Setting vagrant up
 First, Vagrant needs to be configured with the chosen scenario:
 ```./setup_vagrant.sh <scenario_file.yaml> [seed]```
-This creates `vagrant/Vagrantfile` and `vagrant/firewall.rsc`. The scenario's
-host configuration is drawn at random; pass an optional integer `seed` to render
-the exact same lab reproducibly (same hosts, OSes and services), or omit it for a
-fresh draw. These two files are generated artifacts (git-ignored) — to switch to
-a different emulated network, regenerate them with a different scenario or seed
-and rebuild the VMs with `vagrant destroy -f && vagrant up`.
+This creates `vagrant/lab.yml` (the concrete draw of the scenario) and
+`vagrant/firewall.rsc`. The scenario's host configuration is drawn at random;
+pass an optional integer `seed` to render the exact same lab reproducibly (same
+hosts, OSes and services), or omit it for a fresh draw. These two files are
+generated artifacts (git-ignored); the committed `vagrant/Vagrantfile` is static
+and reads `lab.yml` to define the VMs, so it never needs regenerating. To switch
+to a different emulated network, regenerate the two files with a different
+scenario or seed and rebuild the VMs with `vagrant destroy -f && vagrant up`
+(don't change `lab.yml` while machines are running, or Vagrant loses track of
+them).
 
 Next, go the the `vagrant` folder and start Vagrant:
 ```

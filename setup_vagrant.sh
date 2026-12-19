@@ -15,4 +15,4 @@ if [[ $# -eq 2 ]] ; then
 fi
 
 python3 -m nasimemu_enhanced.emulation.vagrant_gen "$SCENARIO" \
-    --dst vagrant/Vagrantfile --routeros vagrant/firewall.rsc "${SEED_ARG[@]}"
+    --manifest vagrant/lab.yml --routeros vagrant/firewall.rsc "${SEED_ARG[@]}"
