@@ -4,6 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
+Environment=HOME=/root
+WorkingDirectory=/usr/share/metasploit-framework
 ExecStart=/usr/bin/msfrpcd -P msfpassword -f
 Restart=always
 RestartSec=5
