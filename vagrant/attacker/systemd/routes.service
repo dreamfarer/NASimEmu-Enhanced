@@ -1,11 +1,5 @@
 [Unit]
 Description=Lab network: configure eth1 and inter-subnet route
-# The attacker's private_network uses auto_config: false, so Vagrant does not
-# configure eth1. This unit owns it end to end: bring the link up, set the
-# static address, then add the summarising route to every other 192.168.x.0/24
-# subnet via the router's leg in this subnet (192.168.0.10). Runs at every boot
-# and nothing else touches eth1, so the route survives reboots and `vagrant
-# up`/`reload` alike.
 Wants=sys-subsystem-net-devices-eth1.device
 After=sys-subsystem-net-devices-eth1.device
 

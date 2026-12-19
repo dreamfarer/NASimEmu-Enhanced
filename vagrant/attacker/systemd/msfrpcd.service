@@ -2,10 +2,6 @@
 Description=Metasploit RPC daemon
 After=network.target
 
-# Runs as root (the default): metasploit's bootsnap scans the whole Ruby load
-# path at startup, which includes a root-only MySQL plugin dir
-# (/usr/lib/mysql/plugin/auth_pam_tool_dir, mode 0700). As an unprivileged user
-# the scan hits EACCES and the daemon crash-loops; root reads it fine.
 [Service]
 Type=simple
 ExecStart=/usr/bin/msfrpcd -P msfpassword -f
