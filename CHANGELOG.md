@@ -66,6 +66,12 @@ backwards compatible; see [Migrating from 1.x](#migrating-from-1x).
     Emulation is refused unless the server is started with
     `allow_emulation=True`, since a remote caller could otherwise drive real
     exploits.
+- Process-gated privilege escalation: a host's `processes` gate local root
+  exploits that succeed because the software is outdated, not misconfigured.
+  Linux gates on a vulnerable Exim (CVE-2019-10149, `pe_exim`), and Windows on
+  an outdated Windscribe VPN client (CVE-2018-11479); `process_scan` reveals
+  which gate a host exposes, and overlayfs (CVE-2015-1328) stays available as
+  a kernel-level control.
 
 ### Changed
 

@@ -1,10 +1,7 @@
-# This is an interface to pymetasploit3, with the currently supported modules as methods and some helper functions.
-# By default, the msfrcpd password is 'msfpassword'.
-
 from typing import Any
 import requests
 from retry import retry
-from pymetasploit3.msfrpc import MsfRpcClient, MsfError, PayloadModule
+from pymetasploit3.msfrpc import MsfRpcClient, PayloadModule
 import time, re
 import logging
 
@@ -33,24 +30,30 @@ class MsfClient(MsfModuleMixin):
     def __init__(self, password: str, lhost: str, host: str = '127.0.0.1', port: int = 55553) -> None:
         self.logger = logging.getLogger("MsfClient")
         self.logger.info(f"Connecting to msfrpcd at {host}:{port}")
-        # pymetasploit3 1.0.6 reads the host from the `server` kwarg, not `host`.
         self.client = _SharedSessionMsfRpcClient(password, server=host, port=port, ssl=True)
         self.lhost = lhost
 
-        # create a new console, use only one
-        self.console = self.client.consoles.console()
+    def _new_console(self) -> Any:
+        """Allocate a fresh msfconsole for a single module run or command.
+
+        Each call gets its own console rather than sharing one: a reused console
+        accumulates the state of prior ``run -z`` background jobs, which on a slow
+        target makes later scans read back empty and later exploits silently lose
+        their configured payload. The caller destroys the console when done.
+        """
+        console = self.client.consoles.console()
+        time.sleep(1)  # let the console register before the first write
+        return console
 
     def get_sessions(self) -> Any:
         return self.client.sessions.list
 
-    # warning: user filtering not working as expected
-    # sometimes the user field is populated incorrectly, especially after successful priviledge escalation
-    # session_type: shell / meterpreter
     def get_sessions_filtered(self, ip: str | None = None, user: str | None = None, session_type: str | None = None) -> Any:
         sessions = self.get_sessions()
 
         if ip is not None:
-            sessions = {k: v for k, v in sessions.items() if v['target_host'] == ip}
+            sessions = {k: v for k, v in sessions.items()
+                        if v.get('target_host') == ip or v.get('session_host') == ip}
 
         if user is not None:
             sessions = {k: v for k, v in sessions.items() if v['username'] == user}
@@ -177,98 +180,103 @@ class MsfClient(MsfModuleMixin):
         - emit ``unset <opt>`` for options whose value is ``None`` (upstream would
           emit ``set <opt> None``), which lets callers unset options via
           ``forced_params`` (e.g. ``{'LHOST': None}``),
-        - wait until the console output stabilises (it is no longer busy and no new
-          data arrived) before returning, instead of stopping as soon as it idles once,
-        - wait for the shared console to clear on entry (up to ``timeout``) rather
-          than raising immediately when a previous action left it busy.
+        - run on a fresh console that is destroyed afterwards, so the state of a
+          prior ``run -z`` background job never bleeds into this run (a reused
+          console makes later scans read back empty and later exploits lose their
+          configured payload),
+        - keep reading until the console has been idle with no new output for two
+          consecutive polls, so a ``run -z`` job's bursty output is captured in
+          full instead of stopping at the first momentary gap.
         """
-        console = self.console
+        console = self._new_console()
+        try:
+            console.read()  # clear the data buffer
 
-        # Wait for any previous activity (e.g. a prior exploit's payload handler)
-        # to finish before reusing the shared console, rather than failing
-        # outright; raise only if it never clears within the timeout.
-        waited = 0
-        while console.is_busy():
-            if waited >= timeout:
-                raise MsfError(f'Console {console.cid} is still busy after {timeout}s')
-            self.logger.debug('Console busy on entry. Waiting...')
+            opts = module.runoptions.copy()
+            if payload is None:
+                opts['DisablePayloadHandler'] = True
+
+            options_str = f'use {module.moduletype}/{module.modulename}\n'
+
+            # Set module params; a None value means "unset" rather than "set to None".
+            for key in opts.keys():
+                if opts[key] is not None:
+                    options_str += f'set {key} {opts[key]}\n'
+                else:
+                    options_str += f'unset {key}\n'
+
+            # Set payload params for exploit modules.
+            if module.moduletype == 'exploit':
+                opts['TARGET'] = module.target
+                options_str += f'set TARGET {module.target}\n'
+
+                if opts.get('DisablePayloadHandler'):
+                    pass
+                elif isinstance(payload, PayloadModule):
+                    if payload.modulename not in module.payloads:
+                        raise ValueError(f'Invalid payload ({payload.modulename}) for given target ({module.target}).')
+                    options_str += f'set payload {payload.modulename}\n'
+                    for pkey, pval in payload.runoptions.items():
+                        if pval is None or (isinstance(pval, str) and not pval):
+                            continue
+                        options_str += f'set {pkey} {pval}\n'
+                else:
+                    raise ValueError('No valid PayloadModule provided for exploit execution.')
+
+            options_str += 'run -z'
+            console.write(options_str)
+
+            # A `run -z` scan/exploit streams its output as a background job in
+            # bursts, so stop only once the console has gone idle with no new data
+            # for two consecutive reads, rather than at the first momentary gap.
+            output = ''
+            timer = 0
+            stable_reads = 0
             time.sleep(5)
-            waited += 5
-        console.read()  # clear the data buffer
+            while timer <= timeout:
+                time.sleep(5)
+                timer += 5
+                before = len(output)
+                output += console.read()['data']
+                if output and not console.is_busy() and len(output) == before:
+                    stable_reads += 1
+                    if stable_reads >= 2:
+                        break
+                else:
+                    stable_reads = 0
 
-        opts = module.runoptions.copy()
-        if payload is None:
-            opts['DisablePayloadHandler'] = True
-
-        options_str = f'use {module.moduletype}/{module.modulename}\n'
-
-        # Set module params; a None value means "unset" rather than "set to None".
-        for key in opts.keys():
-            if opts[key] is not None:
-                options_str += f'set {key} {opts[key]}\n'
-            else:
-                options_str += f'unset {key}\n'
-
-        # Set payload params for exploit modules.
-        if module.moduletype == 'exploit':
-            opts['TARGET'] = module.target
-            options_str += f'set TARGET {module.target}\n'
-
-            if opts.get('DisablePayloadHandler'):
-                pass
-            elif isinstance(payload, PayloadModule):
-                if payload.modulename not in module.payloads:
-                    raise ValueError(f'Invalid payload ({payload.modulename}) for given target ({module.target}).')
-                options_str += f'set payload {payload.modulename}\n'
-                for pkey, pval in payload.runoptions.items():
-                    if pval is None or (isinstance(pval, str) and not pval):
-                        continue
-                    options_str += f'set {pkey} {pval}\n'
-            else:
-                raise ValueError('No valid PayloadModule provided for exploit execution.')
-
-        options_str += 'run -z'
-
-        # Wait for any previous activity to finish before writing.
-        while console.is_busy():
-            self.logger.debug("Console busy. Waiting...")
-            time.sleep(5)
-
-        console.write(options_str)
-
-        output = ''
-        old_data_len = -1
-        timer = 0
-        time.sleep(5)
-        while output == '' or console.is_busy() or old_data_len != len(output):
-            time.sleep(5)
-            old_data_len = len(output)
-            output += console.read()['data']
-            timer += 5
-            if timer > timeout:
-                break
-
-        return output
+            return output
+        finally:
+            try:
+                console.destroy()
+            except Exception:
+                self.logger.debug('Failed to destroy console', exc_info=True)
 
     def run_msf_command(self, cmd: str) -> str:
         self.logger.info(f"Executing msfconsole command: `{cmd}`")
 
-        console = self.console
-        console.read() # clear buffer
-        console.write(cmd)
+        console = self._new_console()
+        try:
+            console.read()  # clear buffer
+            console.write(cmd)
 
-        output = ''
-        timer = 0
-        timeout = 300
-        while output == '' or console.is_busy():
-            time.sleep(5)
-            output += console.read()['data']
-            timer += 5
-            if timer > timeout:
-                break
+            output = ''
+            timer = 0
+            timeout = 300
+            while output == '' or console.is_busy():
+                time.sleep(5)
+                output += console.read()['data']
+                timer += 5
+                if timer > timeout:
+                    break
 
-        self.logger.debug(output)
-        return output
+            self.logger.debug(output)
+            return output
+        finally:
+            try:
+                console.destroy()
+            except Exception:
+                self.logger.debug('Failed to destroy console', exc_info=True)
 
     # create a route to the subnet via session_id (must be meterpreter)
     def add_route(self, ip: str, mask: Any, session_id: Any) -> None:
@@ -277,25 +285,7 @@ class MsfClient(MsfModuleMixin):
 
 
 if __name__ == '__main__':
-    # useful for testing
-    # ------------------
-
     logging.basicConfig(level=logging.DEBUG)
     logging.getLogger('urllib3').setLevel(logging.INFO)
-
-    import random
-
     msfclient = MsfClient('msfpassword', '192.168.0.100')
-    # print(msfclient.get_sessions())
     msfclient.run_shell_command(3, 'DIR C:', os='windows')
-    # msfclient.scan_ping_sweep('192.168.0-1.100', 1)
-
-    # msfclient.exploit_wp_ninja_forms_unauthenticated_file_upload('192.168.1.100')
-    # msfclient.exploit_wp_ninja_forms_unauthenticated_file_upload('192.168.1.100')
-    # msfclient.exploit_elasticsearch_script_mvel_rce('192.168.1.100')
-
-    # msfclient.exploit_drupal_coder_exec('192.168.1.101')
-    # msfclient.exploit_proftpd_modcopy_exec('192.168.1.100')
-    # msfclient.exploit_phpwiki_ploticus_exec('192.168.1.100')
-    # msfclient.privesc_overlayfs_priv_esc('192.168.1.100', 3)
-    # msfclient.post_shell_to_meterpreter('192.168.1.100', 8)

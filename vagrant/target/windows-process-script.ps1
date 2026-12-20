@@ -5,13 +5,13 @@ param (
 
 function ResetEverything
 {
-    C:/vagrant/windows-up-down-script/down-misconfiguredsvc.ps1
+    C:/vagrant/windows-up-down-script/down-windscribe.ps1
 }
 
 
-function MisconfiguredService
+function Windscribe
 {
-    C:/vagrant/windows-up-down-script/up-misconfiguredsvc.ps1
+    C:/vagrant/windows-up-down-script/up-windscribe.ps1
 }
 
 
@@ -19,8 +19,8 @@ ResetEverything
 if($processes){
     foreach ($process in $processes.Split(',')) {
         switch($process){
-            "misconfiguredsvc_windows_system"{
-                MisconfiguredService
+            "windscribe_windows_system"{
+                Windscribe
             }
             default{
                  Write-Error "Unknown arg $process"

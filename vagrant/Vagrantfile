@@ -1,0 +1,141 @@
+# NASimEmu-Enhanced emulation lab - STATIC and committed; it does not change
+# per scenario. The concrete per-episode draw lives in lab.yml, produced by:
+#
+#   ./setup_vagrant.sh <scenario.yaml> [seed]   # writes vagrant/lab.yml + vagrant/firewall.rsc
+#   cd vagrant
+#   vagrant status
+#   vagrant up
+#
+# Pass a seed to reproduce an identical lab, omit it for a fresh random draw.
+# This file reads lab.yml and defines the target VMs; the provider settings,
+# the RouterOS router and the attacker are fixed here. Switching scenarios
+# means regenerating lab.yml and `vagrant destroy && vagrant up` - do not edit
+# lab.yml by hand while machines are running, or Vagrant loses track of them.
+
+require 'yaml'
+
+manifest_path = File.expand_path('lab.yml', __dir__)
+unless File.exist?(manifest_path)
+  abort "lab.yml not found at #{manifest_path}.\n" \
+        "Generate it first:  ./setup_vagrant.sh <scenario.yaml> [seed]"
+end
+targets = YAML.load_file(manifest_path).fetch('targets', [])
+
+# Target box per OS. All lab box versions (router, attacker, targets) are pinned
+# here in one committed place.
+def box_for(os)
+  case os
+  when 'linux'   then ['rapid7/metasploitable3-ub1404', '0.1.12-weekly']
+  when 'windows' then ['rapid7/metasploitable3-win2k8', '0.1.0-weekly']
+  else raise "lab.yml: unknown os #{os.inspect}"
+  end
+end
+
+def provision_linux(node, t)
+  # the ub1404 box only offers ssh-rsa, which modern OpenSSH (used by rsync)
+  # disables by default
+  node.ssh.extra_args = ["-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa"]
+  node.vm.synced_folder 'target', '/vagrant', type: 'rsync'
+  node.vm.provision "shell", path: 'target/linux-service-script.sh', args: t['services'].join(' ')
+  node.vm.provision "shell", path: 'target/linux-process-script.sh', args: t['processes'].join(' ')
+  node.vm.provision "shell", path: 'target/bootstrap.sh'
+  node.vm.provision "shell", path: 'target/linux-setup-network.py', args: "-subnetid #{t['subnet']}"
+  node.vm.provision "shell", path: 'target/linux-insert-loot.sh' if t['sensitive']
+end
+
+def provision_windows(node, t)
+  node.vm.synced_folder 'target', '/vagrant'
+  node.vm.provision "shell", path: 'target/windows-service-script.ps1',
+                    args: "-services #{t['services'].join(',')} -ip #{t['ip']}"
+  node.vm.provision "shell", path: 'target/windows-process-script.ps1',
+                    args: "-processes #{t['processes'].join(',')}"
+  node.winrm.retry_limit = 100
+  node.winrm.retry_delay = 10
+  node.vm.provision "shell", path: 'target/windows-setup-network.ps1', args: "-subnetid #{t['subnet']}"
+  node.vm.provision "shell", path: 'target/windows-insert-loot.ps1' if t['sensitive']
+  node.vm.provision :shell do |shell|
+    shell.privileged = true
+    shell.inline = <<-'SCRIPT'
+                slmgr.vbs /rearm
+                echo "Rebooting for license renewal"
+    SCRIPT
+    shell.reboot = true
+  end
+end
+
+Vagrant.configure("2") do |config|
+    config.vm.provider "virtualbox" do |vb|
+        vb.gui = false
+        vb.memory = "3072"
+        vb.cpus = 2
+        # vb.check_guest_additions = false
+    end
+
+    # see https://github.com/cheretbe/packer-routeros
+    # RouterOS routes between the 192.168.x.0/24 subnets (all on one L2 internal
+    # network) and enforces the scenario firewall from firewall.rsc, generated
+    # alongside lab.yml.
+    config.vm.define "router" do |router|
+        router.vm.box = "cheretbe/routeros"
+        router.vm.box_version = "6.48.4-0"
+        router.vm.hostname = "router"
+
+        # it needs `VBoxManage dhcpserver remove --netname HostInterfaceNetworking-vboxnet0`
+        # if you receive 'A host only network interface you're attempting to configure via DHCP' error
+        router.trigger.before :up do |trigger|
+          trigger.warn = "removing standard dhcp host interface if existent"
+          trigger.run = {inline: "bash -c 'if [ $( VBoxManage list dhcpservers | grep -c vboxnet0 ) != \"0\" ]; then VBoxManage dhcpserver remove --netname HostInterfaceNetworking-vboxnet0; fi'"}
+        end
+
+        router.ssh.username = "admin"
+        router.ssh.password = "vagrant"
+
+        router.vm.network "private_network", virtualbox__intnet: "nasim-network", auto_config: false
+
+        router.vm.provision "routeros_file", source: "router/bootstrap.rsc", destination: "bootstrap.rsc"
+        router.vm.provision "routeros_command", command: "/import bootstrap.rsc", check_script_error: true
+
+        router.vm.provision "routeros_file", source: "firewall.rsc", destination: "firewall.rsc" # make sure you generated it (setup_vagrant.sh)
+        router.vm.provision "routeros_command", command: "/import firewall.rsc", check_script_error: true
+
+        router.vm.provision "routeros_file", source: "router/bootstrap-after-firewall.rsc", destination: "bootstrap-after-firewall.rsc"
+        router.vm.provision "routeros_command", command: "/import bootstrap-after-firewall.rsc", check_script_error: true
+        end
+
+    config.vm.define "attacker" do |attacker|
+        attacker.vm.box = "kalilinux/rolling"
+        attacker.vm.box_version = "2026.2.0"
+        attacker.vm.hostname = "attacker"
+        # auto_config: false -> Vagrant attaches the NIC but never configures
+        # eth1 in the guest. Otherwise every `vagrant up`/`reload` re-applies the
+        # interface (imperatively via `ip` on this Kali box) and flushes the
+        # inter-subnet route. routes.service (installed by bootstrap.sh) owns eth1
+        # end to end - address and route - so there is no second actor to race.
+        # Address/netmask are kept here only as documentation.
+        attacker.vm.network "private_network", ip: "192.168.0.100", netmask: "255.255.255.0", virtualbox__intnet: "nasim-network", auto_config: false
+        attacker.vm.network "forwarded_port", guest: 55553, host: 55553 # msfrpcd
+
+        attacker.vm.synced_folder 'attacker', '/vagrant', type: 'rsync'
+        attacker.vm.provision "shell", path: 'attacker/bootstrap.sh'
+    end
+
+    # Targets: one block per entry in lab.yml, in draw order.
+    targets.each do |t|
+        box, box_version = box_for(t['os'])
+        config.vm.define t['name'] do |node|
+            node.vm.box = box
+            node.vm.box_version = box_version
+            node.vm.hostname = t['name']
+            node.vm.network "private_network", ip: t['ip'], netmask: "255.255.255.0", virtualbox__intnet: "nasim-network"
+
+            node.ssh.username = 'vagrant'
+            node.ssh.password = 'vagrant'
+
+            if t['os'] == 'linux'
+                provision_linux(node, t)
+            else
+                provision_windows(node, t)
+            end
+        end
+    end
+end

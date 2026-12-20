@@ -1,0 +1,160 @@
+#!/bin/bash
+set -e
+
+EXIM_VERSION="${EXIM_VERSION:-4.91}"
+EXIM_PREFIX=/opt/exim
+EXIM_SPOOL=/var/spool/exim-cve
+EXIM_LOG=/var/log/exim-cve
+EXIM_PID=/var/run/exim-cve.pid
+
+echo "Installing Exim ${EXIM_VERSION} (CVE-2019-10149)"
+
+id Debian-exim >/dev/null 2>&1 || useradd -r -d /var/spool/exim4 -s /bin/false Debian-exim
+
+if [ ! -x "${EXIM_PREFIX}/bin/exim" ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || true
+    apt-get install -y -qq build-essential libdb-dev 2>&1 | tail -3
+
+    cd /tmp
+    [ -f "exim-${EXIM_VERSION}.tar.bz2" ] || \
+        wget -q "https://ftp.exim.org/pub/exim/exim4/old/exim-${EXIM_VERSION}.tar.bz2" || \
+        wget -q "https://ftp.exim.org/pub/exim/exim4/exim-${EXIM_VERSION}.tar.bz2"
+
+    rm -rf "exim-${EXIM_VERSION}"
+    tar xf "exim-${EXIM_VERSION}.tar.bz2"
+    cd "exim-${EXIM_VERSION}"
+
+    mkdir -p Local
+    cat > Local/Makefile <<MKEOF
+BIN_DIRECTORY=${EXIM_PREFIX}/bin
+CONFIGURE_FILE=${EXIM_PREFIX}/configure
+EXIM_USER=Debian-exim
+EXIM_GROUP=Debian-exim
+SPOOL_DIRECTORY=${EXIM_SPOOL}
+LOG_FILE_PATH=${EXIM_LOG}/%slog
+ROUTER_ACCEPT=yes
+ROUTER_DNSLOOKUP=yes
+ROUTER_IPLITERAL=yes
+ROUTER_MANUALROUTE=yes
+ROUTER_QUERYPROGRAM=yes
+ROUTER_REDIRECT=yes
+TRANSPORT_APPENDFILE=yes
+TRANSPORT_AUTOREPLY=yes
+TRANSPORT_PIPE=yes
+TRANSPORT_SMTP=yes
+SUPPORT_MAILDIR=yes
+SUPPORT_MAILSTORE=yes
+LOOKUP_DBM=yes
+LOOKUP_LSEARCH=yes
+AUTH_PLAINTEXT=yes
+HAVE_ICONV=yes
+MKEOF
+
+    make -j"$(nproc)" 2>&1 | tail -3
+    make install 2>&1 | tail -3
+fi
+
+chmod u+s "${EXIM_PREFIX}/bin/exim"
+
+mkdir -p "${EXIM_SPOOL}/input" "${EXIM_SPOOL}/msglog" "${EXIM_LOG}"
+chown -R Debian-exim:Debian-exim "${EXIM_SPOOL}" "${EXIM_LOG}"
+
+cat > "${EXIM_PREFIX}/configure" <<'CONFEOF'
+primary_hostname = target11
+domainlist local_domains = @ : localhost : target11
+domainlist relay_to_domains =
+hostlist relay_from_hosts = 127.0.0.1
+acl_smtp_rcpt = acl_check_rcpt
+never_users = root
+host_lookup = *
+rfc1413_hosts = *
+rfc1413_query_timeout = 0s
+log_file_path = /var/log/exim-cve/%slog
+spool_directory = /var/spool/exim-cve
+
+begin acl
+acl_check_rcpt:
+  accept
+
+begin routers
+dnslookup:
+  driver = dnslookup
+  domains = ! +local_domains
+  transport = remote_smtp
+  ignore_target_hosts = 0.0.0.0 : 127.0.0.0/8
+system_aliases:
+  driver = redirect
+  data = ${lookup{$local_part}lsearch{/etc/aliases}}
+  file_transport = address_file
+  pipe_transport = address_pipe
+localuser:
+  driver = accept
+  check_local_user
+  transport = local_delivery
+
+begin transports
+remote_smtp:
+  driver = smtp
+local_delivery:
+  driver = appendfile
+  file = /var/mail/$local_part
+  delivery_date_add
+  envelope_to_add
+  return_path_add
+  group = mail
+  mode = 0660
+address_file:
+  driver = appendfile
+  delivery_date_add
+  envelope_to_add
+  return_path_add
+address_pipe:
+  driver = pipe
+
+begin retry
+*  *  F,2h,15m; G,16h,1h,1.5; F,4d,6h
+
+begin rewrite
+
+begin authenticators
+CONFEOF
+
+service exim4 stop 2>/dev/null || true
+update-rc.d exim4 disable >/dev/null 2>&1 || true
+
+[ -f "${EXIM_PID}" ] && kill "$(cat "${EXIM_PID}")" 2>/dev/null || true
+sleep 1
+"${EXIM_PREFIX}/bin/exim" -bd -q30m -oP "${EXIM_PID}"
+
+printf -- '-A INPUT -p tcp --dport 25 -j ACCEPT\n' > /etc/iptables.d/1_exim
+/usr/sbin/rebuild-iptables || true
+
+cat > /etc/init.d/nasim-exim-cve <<'INITEOF'
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          nasim-exim-cve
+# Required-Start:    $network $remote_fs
+# Required-Stop:     $network $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Vulnerable Exim 4.91 (CVE-2019-10149) for the NASimEmu lab
+### END INIT INFO
+case "$1" in
+  start)
+    service exim4 stop 2>/dev/null || true
+    [ -x /opt/exim/bin/exim ] && /opt/exim/bin/exim -bd -q30m -oP /var/run/exim-cve.pid || true
+    ;;
+  stop)
+    [ -f /var/run/exim-cve.pid ] && kill "$(cat /var/run/exim-cve.pid)" 2>/dev/null || true
+    rm -f /var/run/exim-cve.pid
+    ;;
+  *) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac
+exit 0
+INITEOF
+chmod 755 /etc/init.d/nasim-exim-cve
+update-rc.d nasim-exim-cve defaults >/dev/null 2>&1 || true
+
+echo "Exim installed: $("${EXIM_PREFIX}/bin/exim" --version 2>&1 | grep 'Exim version')"
+echo "Listening: $(ss -tlnp 2>/dev/null | grep ':25 ' || echo 'NOT LISTENING')"

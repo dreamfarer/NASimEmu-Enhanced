@@ -19,10 +19,6 @@ class EmulationNetwork():
         self.scenario = scenario
 
         self.logger = logging.getLogger("EmulationNetwork")
-        # start fresh - kill all sessions
-        # for session in self.msfclient.get_sessions():
-                # session.stop()
-
         self.observed_hosts: set[str] = set()
 
     @staticmethod
@@ -78,8 +74,94 @@ class EmulationNetwork():
         a_res =  np.zeros(self.host_dim)        # TODO: auxiliary action result - see observation.py from_action_result()
         return a_res
 
+    def _cleanup_msf_state(self) -> None:
+        """Kill all sessions and jobs so a new episode starts from a clean slate.
+
+        Before tearing down sessions, use any SYSTEM-level session on a
+        Windows target to fully restart WindscribeService. Its named pipe is
+        single-shot and goes stale after an exploit attempt, so the service
+        must actually be stopped and started again; a chained
+        ``taskkill & sc start`` races the Service Control Manager and often
+        leaves the original boot process alive with a dead pipe, which makes
+        the next pe_windscribe fail even though the service reports RUNNING.
+        """
+        sessions = self.msfclient.get_sessions()
+        seen_hosts: set[str] = set()
+        for sid, info in sessions.items():
+            host = info.get('target_host', '')
+            if host in seen_hosts:
+                continue
+            platform = info.get('platform', '')
+            if 'win' not in platform:
+                continue
+            groups = ''
+            try:
+                groups = self.msfclient.run_shell_command(int(sid), 'whoami /groups', os='windows')
+            except Exception:
+                continue
+            if 'BUILTIN\\Administrators' not in groups:
+                continue
+            seen_hosts.add(host)
+            try:
+                self._restart_windscribe_service(int(sid))
+            except Exception as exc:
+                self.logger.warning('WindscribeService restart failed on %s: %s', host, exc)
+
+        for sid in list(self.msfclient.get_sessions().keys()):
+            try:
+                self.msfclient.client.sessions.session(sid).stop()
+            except Exception:
+                pass
+        for jid in list(self.msfclient.client.jobs.list.keys()):
+            try:
+                self.msfclient.client.jobs.stop(jid)
+            except Exception:
+                pass
+        time.sleep(3)
+        self.logger.info('Cleaned up sessions and jobs')
+
+    def _restart_windscribe_service(self, session_id: int) -> None:
+        """Force-restart WindscribeService so the next pe_windscribe gets a fresh pipe.
+
+        A graceful ``sc stop`` is deliberately avoided: the service routinely
+        gets stuck in STOP_PENDING, and every ``multi/general/execute`` command
+        costs ~20s, so polling for a STOPPED state blows the episode budget.
+        Instead the process is force-killed (``taskkill /F``), given a moment
+        for the Service Control Manager to register the kill as STOPPED, then
+        started again. The kill and ``sc start`` are issued as *separate*
+        commands (never a single chained ``taskkill & sc start``), so the start
+        does not race a kill the SCM has not registered yet -- the chained form
+        left the original boot process alive with a dead, single-shot pipe.
+        """
+        msf = self.msfclient
+        for attempt in range(2):
+            msf.run_shell_command(session_id, 'taskkill /F /IM WindscribeService.exe', os='windows')
+            time.sleep(8)   # let the SCM register the kill as STOPPED before starting
+            msf.run_shell_command(session_id, 'sc start WindscribeService', os='windows')
+            # Poll for RUNNING instead of assuming a single fixed settle: the
+            # service usually sits in START_PENDING longer than one short wait,
+            # so a one-shot check reports "not RUNNING" and the old code then
+            # re-killed a service that was simply still coming up. Each
+            # `sc query` already costs ~20s (the meterpreter execute latency),
+            # which doubles as the delay between polls. START_PENDING means
+            # "keep waiting"; only a genuine STOPPED/absent state falls through
+            # to a fresh kill+start on the next outer attempt.
+            for _ in range(4):
+                time.sleep(4)
+                state = msf.run_shell_command(session_id, 'sc query WindscribeService', os='windows').upper()
+                if 'RUNNING' in state:
+                    self.logger.info('Recycled WindscribeService (fresh named pipe)')
+                    return
+                if 'START_PENDING' in state:
+                    continue   # still coming up; keep polling without re-killing
+                break          # STOPPED / unexpected -> redo the full kill+start
+            self.logger.info('WindscribeService not RUNNING after restart attempt %d; retrying', attempt + 1)
+        self.logger.warning('WindscribeService may not have restarted cleanly')
 
     def initial_scan(self) -> NDArray[Any]:
+        self._cleanup_msf_state()
+        self.observed_hosts = set()
+
         result = self.msfclient.scan_portscan(WHOLE_NETWORK, ports='22')
         hosts = set([x.split(':')[0] for x in result])
 
@@ -276,15 +358,25 @@ class EmulationNetwork():
             host_vecs = np.array([[self._get_action_result()]])
             return host_vecs, info
 
-        session_id_user = int(random.choice(list(sessions)))
+        if a.name == 'pe_windscribe':
+            native = {k: v for k, v in sessions.items()
+                      if v.get('type') == 'meterpreter' and v.get('arch', '') != 'java'}
+            if not native:
+                self.logger.warning('pe_windscribe: no native meterpreter session on %s', rhost)
+                host_vecs = np.array([[self._get_action_result()]])
+                return host_vecs, info
+            session_id_user = int(random.choice(list(native)))
+        else:
+            session_id_user = int(random.choice(list(sessions)))
+
         sessions_before = set(self.msfclient.get_sessions().keys())
 
         if a.name == 'pe_kernel':
             session_id = self.msfclient.privesc_overlayfs_priv_esc(rhost, session_id_user)
-        elif a.name == 'pe_docker':
-            session_id = self.msfclient.privesc_docker_daemon(rhost, session_id_user)
-        elif a.name == 'pe_service_permissions':
-            session_id = self.msfclient.privesc_service_permissions(rhost, session_id_user)
+        elif a.name == 'pe_windscribe':
+            session_id = self.msfclient.privesc_windscribe(rhost, session_id_user)
+        elif a.name == 'pe_exim':
+            session_id = self.msfclient.privesc_exim_deliver_message(rhost, session_id_user)
         else:
             raise NotImplementedError(a)
 
@@ -399,14 +491,28 @@ class EmulationNetwork():
         running_processes = {process: False for process in self.scenario.processes}
 
         if os == 'windows':
-            sc_output = self.msfclient.run_shell_command(session_id, 'sc query MisconfiguredSvc', os='windows')
-            if ('does not exist' not in sc_output.lower() and 'MisconfiguredSvc' in sc_output
-                    and 'misconfiguredsvc_windows_system' in running_processes):
-                running_processes['misconfiguredsvc_windows_system'] = True
+            # The Windscribe VPN client's WindscribeService (CVE-2018-11479) is a
+            # long-running LocalSystem service. Unlike a built-in Windows service it
+            # only exists when the outdated, vulnerable client is installed, so its
+            # mere presence is the per-host "process present" signal
+            # (up-windscribe.ps1 installs and registers it, down-windscribe.ps1
+            # removes it).
+            sc_output = self.msfclient.run_shell_command(session_id, 'sc query WindscribeService', os='windows').lower()
+            if ('does not exist' not in sc_output and 'windscribeservice' in sc_output
+                    and 'windscribe_windows_system' in running_processes):
+                running_processes['windscribe_windows_system'] = True
         else:
-            ps_output = self.msfclient.run_shell_command(session_id, 'ps -eo comm')
-            if 'dockerd' in ps_output and 'docker_linux_daemon' in running_processes:
-                running_processes['docker_linux_daemon'] = True
+            if 'exim_linux_service' in running_processes:
+                # Prove the CVE build is bound to :25 rather than matching any
+                # process named exim: ss works unprivileged and doesn't confuse
+                # the vulnerable /opt/exim/bin/exim with a stock exim4 that a
+                # future box variant might ship alongside it.
+                exim_check = self.msfclient.run_shell_command(
+                    session_id,
+                    "ss -ltn 2>/dev/null | grep -q ':25 ' && echo EXIM_RUNNING",
+                )
+                if 'EXIM_RUNNING' in exim_check:
+                    running_processes['exim_linux_service'] = True
 
         self.logger.info(f'Found these processes: {running_processes} ({rhost}).')
 
@@ -436,5 +542,9 @@ class EmulationNetwork():
 
         if a.is_process_scan():
             return self.process_scan(a)
+
+        if a.is_noop():
+            host_vecs = np.array([self._get_action_result()])
+            return host_vecs, {'success': True}
 
         raise NotImplementedError(a)
