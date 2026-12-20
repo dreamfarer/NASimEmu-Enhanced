@@ -33,7 +33,6 @@ class MsfClient(MsfModuleMixin):
     def __init__(self, password: str, lhost: str, host: str = '127.0.0.1', port: int = 55553) -> None:
         self.logger = logging.getLogger("MsfClient")
         self.logger.info(f"Connecting to msfrpcd at {host}:{port}")
-        # pymetasploit3 1.0.6 reads the host from the `server` kwarg, not `host`.
         self.client = _SharedSessionMsfRpcClient(password, server=host, port=port, ssl=True)
         self.lhost = lhost
 

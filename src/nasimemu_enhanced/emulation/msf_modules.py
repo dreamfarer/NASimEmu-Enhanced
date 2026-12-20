@@ -215,14 +215,30 @@ class MsfModuleMixin:
         # CVE-2019-10149: Exim 4.87-4.91 deliver_message() does not validate
         # recipient addresses before ${run{}} expansion during local delivery,
         # so a crafted RCPT TO triggers arbitrary command execution as root
-        # (the binary is SUID root). The MSF module
-        # (exploit/linux/local/exim4_deliver_message_priv_esc) generates x86
-        # ELF wrappers for cmd-type shell sessions on x64 targets, so the
-        # emulation runs the same technique directly: download a pre-generated
-        # x64 reverse-shell payload from the attacker, SMTP-inject ${run{}} to
-        # make it SUID root, then execute it — it connects back to a handler on
-        # the attacker. Uses reverse_tcp because the target's host-level
-        # iptables drops inbound connections on non-service ports.
+        # (the binary is SUID root). We run the injection ourselves instead of
+        # calling the MSF module (exploit/linux/local/exim4_deliver_message_priv_esc)
+        # because neither of its injection paths reaches a root session in this
+        # emulation (verified against the lab, not assumed — both the x86 and
+        # x64 ELF payloads do run on the x64 target, so arch is not the issue):
+        #   - over the cmd/unix command-shell foothold our exploits yield, MSF
+        #     flags the session arch-incompatible and its shell path drives a
+        #     blocking /dev/tcp SMTP script over the fragile RPC reverse shell;
+        #     the exploit reports the payload sent but opens no session.
+        #   - over a meterpreter session (native x64 or python alike),
+        #     inject_payload times out opening the Metasploit meterpreter TCP
+        #     channel to exim (create_tcp_client_channel), before any SMTP: the
+        #     exploit's earlier stdapi activity (write_file, the writable/nosuid
+        #     probes) degrades the session's channel subsystem, and the next
+        #     channel open raises Rex::TimeoutError deep in rex-core's channel
+        #     abstraction (monitor_rsock), not in the module. Unaffected by the
+        #     meterpreter flavour, ExpectTimeout or AutoCheck.
+        # So the emulation performs the SMTP injection on the target itself
+        # (cve-inject.py, a direct local socket with its own timeouts): download
+        # a pre-generated x64 reverse-shell payload from the attacker,
+        # SMTP-inject ${run{}} to make it SUID root, then execute it — it
+        # connects back to a handler on the attacker. reverse_tcp because the
+        # target's host iptables drops inbound on non-service ports (the handler
+        # port included), so a bind payload would be unreachable.
         lport = 8183
         # Unique per attempt and independent of the (possibly seeded) global RNG.
         # With a fixed episode seed, random.choices() repeated the same name every
@@ -414,6 +430,7 @@ class MsfModuleMixin:
 
         return result
 
+    # TODO: check for dictionary
     def scan_dir_scanner(self, rhosts: str, port: str, threads: int = 1) -> list[str]:
         result = self.run_module(
                 module_type = 'auxiliary',

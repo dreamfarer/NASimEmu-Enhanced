@@ -6,10 +6,18 @@
 # host is exploitable purely because this outdated Exim version is installed
 # with SUID root, not because of any misconfiguration.
 #
-# The emulation wrapper (privesc_exim_deliver_message in msf_modules.py)
-# implements the SMTP injection directly instead of calling the Metasploit
-# module (exploit/linux/local/exim4_deliver_message_priv_esc), because the
-# module generates x86 ELF wrappers for cmd-type shell sessions on x64 targets.
+# The stock Metasploit module (exploit/linux/local/exim4_deliver_message_priv_esc)
+# has a bug: its exploit() calls payload.encoded_exe which returns nil (that
+# method on Msf::EncodedPayload does not produce an ELF by itself). The
+# attacker VM deploys a patched copy
+# (vagrant/attacker/patches/exim4_deliver_message_priv_esc.rb) that adds the
+# Msf::Exploit::EXE mixin and calls generate_payload_exe instead. With the
+# patch, both the meterpreter TCP-channel path and the bash /dev/tcp path work
+# end-to-end.
+#
+# The emulation wrapper (privesc_exim_deliver_message in msf_modules.py) still
+# uses the custom SMTP injection (cve-inject.py below) for now; switching to
+# the patched MSF module is a separate follow-up.
 set -e
 
 EXIM_VERSION="${EXIM_VERSION:-4.91}"
