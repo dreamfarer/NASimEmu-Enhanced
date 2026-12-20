@@ -6,8 +6,7 @@ and Exim, playing: service_scan → e_drupal → process_scan → pe_exim.
 
 Prerequisites:
   - target11 (metasploitable3-ub1404) running
-  - attacker VM running (msfrpcd on 55553, HTTP payload server on 8000)
-  - port 4444 free on target11 (`sudo fuser -k 4444/tcp` if not)
+  - attacker VM running (msfrpcd on 55553)
   - no stale MSF sessions
 """
 import logging
