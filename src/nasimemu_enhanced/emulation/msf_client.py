@@ -1,6 +1,3 @@
-# This is an interface to pymetasploit3, with the currently supported modules as methods and some helper functions.
-# By default, the msfrcpd password is 'msfpassword'.
-
 from typing import Any
 import requests
 from retry import retry
@@ -51,14 +48,12 @@ class MsfClient(MsfModuleMixin):
     def get_sessions(self) -> Any:
         return self.client.sessions.list
 
-    # warning: user filtering not working as expected
-    # sometimes the user field is populated incorrectly, especially after successful priviledge escalation
-    # session_type: shell / meterpreter
     def get_sessions_filtered(self, ip: str | None = None, user: str | None = None, session_type: str | None = None) -> Any:
         sessions = self.get_sessions()
 
         if ip is not None:
-            sessions = {k: v for k, v in sessions.items() if v['target_host'] == ip}
+            sessions = {k: v for k, v in sessions.items()
+                        if v.get('target_host') == ip or v.get('session_host') == ip}
 
         if user is not None:
             sessions = {k: v for k, v in sessions.items() if v['username'] == user}
@@ -290,25 +285,7 @@ class MsfClient(MsfModuleMixin):
 
 
 if __name__ == '__main__':
-    # useful for testing
-    # ------------------
-
     logging.basicConfig(level=logging.DEBUG)
     logging.getLogger('urllib3').setLevel(logging.INFO)
-
-    import random
-
     msfclient = MsfClient('msfpassword', '192.168.0.100')
-    # print(msfclient.get_sessions())
     msfclient.run_shell_command(3, 'DIR C:', os='windows')
-    # msfclient.scan_ping_sweep('192.168.0-1.100', 1)
-
-    # msfclient.exploit_wp_ninja_forms_unauthenticated_file_upload('192.168.1.100')
-    # msfclient.exploit_wp_ninja_forms_unauthenticated_file_upload('192.168.1.100')
-    # msfclient.exploit_elasticsearch_script_mvel_rce('192.168.1.100')
-
-    # msfclient.exploit_drupal_coder_exec('192.168.1.101')
-    # msfclient.exploit_proftpd_modcopy_exec('192.168.1.100')
-    # msfclient.exploit_phpwiki_ploticus_exec('192.168.1.100')
-    # msfclient.privesc_overlayfs_priv_esc('192.168.1.100', 3)
-    # msfclient.post_shell_to_meterpreter('192.168.1.100', 8)
